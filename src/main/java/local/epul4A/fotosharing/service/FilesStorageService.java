@@ -63,7 +63,7 @@ public class FilesStorageService {
         try (InputStream in = file.getInputStream()) {
             Files.copy(in, target); // sans REPLACE_EXISTING : refuse d'écraser
         } catch (FileAlreadyExistsException e) {
-            throw new StorageException("Une image nommée « \" + name + \" » existe déjà.");
+            throw new StorageException("Une image nommée « " + name + " » existe déjà.");
         } catch (IOException e) {
             throw new StorageException("Échec de l'enregistrement du fichier.", e);
         }

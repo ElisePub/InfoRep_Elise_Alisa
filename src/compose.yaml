@@ -20,8 +20,8 @@ services:
     container_name: fotosharing-app
     environment:
       SPRING_DATASOURCE_URL: jdbc:mariadb://db:3306/fotosharing
-      SPRING_DATASOURCE_USERNAME: ${DB_USER}
-      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+      SPRING_DATASOURCE_USERNAME: ${DB_USER:-fotosharing}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:-fotosharing_dev}
       APP_UPLOAD_DIR: /app/uploads
     volumes:
       - ../uploads:/app/uploads
@@ -37,9 +37,9 @@ services:
     container_name: fotosharing-db
     environment:
       MARIADB_DATABASE: fotosharing
-      MARIADB_USER: ${DB_USER}
-      MARIADB_PASSWORD: ${DB_PASSWORD}
-      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+      MARIADB_USER: ${DB_USER:-fotosharing}
+      MARIADB_PASSWORD: ${DB_PASSWORD:-fotosharing_dev}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-root_dev_password}
     volumes:
       - db_data:/var/lib/mysql
       - ./db/fotoshare_schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
