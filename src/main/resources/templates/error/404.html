@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="fr" xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{fragments/layout :: layout(~{::title}, ~{::main}, '')}">
+<head>
+    <title>Image introuvable</title>
+</head>
+<body>
+<main>
+    <h2>Image introuvable</h2>
+    <p>La page ou l'image demandée n'existe pas.</p>
+    <a th:href="@{/images}" class="btn btn-primary">Retour à la galerie</a>
+</main>
+</body>
+</html>

@@ -1,4 +1,4 @@
-package local.epul4A.fotosharing.controller;
+package local.epul4a.fotosharing.controller;
 
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;

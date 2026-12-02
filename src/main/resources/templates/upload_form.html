@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="fr" xmlns:th="http://www.thymeleaf.org"
+      th:replace="~{fragments/layout :: layout(~{::title}, ~{::main}, 'upload
+')}">
+<head>
+    <title>Ajouter une image</title>
+</head>
+<body>
+<main>
+    <div class="col-md-6 mx-auto">
+        <h2 class="mb-4">Ajouter une image</h2>
+        <form th:action="@{/images/upload}" method="post" enctype="multipart/form-data" class="mb-4">
+            <div class="mb-3">
+                <label for="file" class="form-label">Sélectionner une image (PNG ou
+                    JPEG, 5 Mo maximum)</label>
+                <input type="file" class="form-control" name="file" id="file"
+                       accept="image/png,image/jpeg" required />
+            </div>
+            <button type="submit" class="btn btn-success">Envoyer</button>
+            <a th:href="@{/images}" class="btn btn-outline-secondary">Retour</a>
+        </form>
+    </div>
+</main>
+</body>
+</html>
