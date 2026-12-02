@@ -46,6 +46,13 @@ apache.org/xsd/maven-4.0.0.xsd">
         </dependency>
     </dependencies>
     <build>
+        <sourceDirectory>${project.basedir}/main/java</sourceDirectory>
+        <testSourceDirectory>${project.basedir}/test/java</testSourceDirectory>
+        <resources>
+            <resource>
+                <directory>${project.basedir}/main/resources</directory>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
