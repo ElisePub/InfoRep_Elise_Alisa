@@ -1,4 +1,3 @@
-
 services:
 
   web:
@@ -15,7 +14,9 @@ services:
     restart: unless-stopped
 
   app:
-    build: ..
+    build:
+      context: .
+      dockerfile: Dockerfile
     container_name: fotosharing-app
     environment:
       SPRING_DATASOURCE_URL: jdbc:mariadb://db:3306/fotosharing
@@ -41,7 +42,7 @@ services:
       MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
     volumes:
       - db_data:/var/lib/mysql
-      - ./db/init:/docker-entrypoint-initdb.d:ro
+      - ./fotoshare_schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
