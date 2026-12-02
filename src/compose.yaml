@@ -24,7 +24,7 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
       APP_UPLOAD_DIR: /app/uploads
     volumes:
-      - photos_data:/app/uploads
+      - ../uploads:/app/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -58,4 +58,3 @@ networks:
 
 volumes:
   db_data:
-  photos_data:
