@@ -15,7 +15,7 @@ services:
     restart: unless-stopped
 
   app:
-    build: .
+    build: ..
     container_name: fotosharing-app
     environment:
       SPRING_DATASOURCE_URL: jdbc:mariadb://db:3306/fotosharing
