@@ -2,7 +2,9 @@ package local.epul4a.fotosharing.controller;
 
 import java.time.Duration;
 
+import local.epul4a.fotosharing.model.ImageInfo;
 import local.epul4a.fotosharing.service.FilesStorageService;
+import local.epul4a.fotosharing.service.PhotoService;
 import local.epul4a.fotosharing.service.StorageException;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
@@ -15,19 +17,28 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+import org.springframework.dao.DataAccessException;
 
 @Controller
 public class ImageController {
     private final FilesStorageService storage;
+    private final PhotoService photos;
 
-    public ImageController(FilesStorageService storage) {
+    public ImageController(FilesStorageService storage, PhotoService photos) {
         this.storage = storage;
+        this.photos = photos;
     }
 
     /** Galerie : récupère la liste des images et l'envoie à images.html. */
     @GetMapping("/images")
     public String listImages(Model model) {
-        model.addAttribute("images", storage.list());
+        java.util.List<ImageInfo> images = storage.list();
+        try {
+            photos.synchronizeExistingImages(images);
+        } catch (DataAccessException ignored) {
+            // The gallery remains available even if MariaDB is temporarily unavailable.
+        }
+        model.addAttribute("images", images);
         return "images";
     }
 
@@ -43,10 +54,19 @@ public class ImageController {
                               RedirectAttributes redirectAttributes) {
         try {
             String name = storage.save(file);
+            try {
+                photos.registerUploadedPhoto(file, name);
+            } catch (DataAccessException e) {
+                storage.delete(name);
+                throw e;
+            }
             redirectAttributes.addFlashAttribute("message", "Image enregistrée : " + name);
             return "redirect:/images";
         } catch (StorageException e) {
             redirectAttributes.addFlashAttribute("error", e.getMessage());
+            return "redirect:/images/new";
+        } catch (DataAccessException e) {
+            redirectAttributes.addFlashAttribute("error", "Le fichier a été envoyé, mais l'enregistrement en base a échoué.");
             return "redirect:/images/new";
         }
     }
@@ -68,7 +88,14 @@ public class ImageController {
     @PostMapping("/images/delete")
     public String deleteImage(@RequestParam("filename") String filename,
                               RedirectAttributes redirectAttributes) {
-        if (storage.delete(filename)) {
+        boolean deletedFromDisk = storage.delete(filename);
+        boolean deletedFromDatabase = false;
+        try {
+            deletedFromDatabase = photos.deletePhotoMetadata(filename);
+        } catch (DataAccessException ignored) {
+            // Keep the disk deletion result if MariaDB is unavailable.
+        }
+        if (deletedFromDisk || deletedFromDatabase) {
             redirectAttributes.addFlashAttribute("message", "Image supprimée : " + filename);
         } else {
             redirectAttributes.addFlashAttribute("error", "Image introuvable : " + filename);
