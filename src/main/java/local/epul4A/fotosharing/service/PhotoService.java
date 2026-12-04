@@ -6,6 +6,7 @@ import java.util.Locale;
 
 import local.epul4a.fotosharing.domain.Visibility;
 import local.epul4a.fotosharing.exception.PhotoBusinessException;
+import local.epul4a.fotosharing.exception.PhotoTechnicalException;
 import local.epul4a.fotosharing.model.IdentifiantCommentaire;
 import local.epul4a.fotosharing.model.IdentifiantPhoto;
 import local.epul4a.fotosharing.model.ImageInfo;
@@ -69,12 +70,17 @@ public class PhotoService {
      *
      * @throws PhotoBusinessException la photo n'est pas en base
      */
-    public Photo recupererPhoto(String storageFilename) {
-        Photo photo = photoDao.recupererPhotoParNomFichier(storageFilename);
-        if (photo == null) {
-            throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+    public Photo recupererPhoto(String storageFilename)
+            throws PhotoBusinessException, PhotoTechnicalException {
+        try {
+            Photo photo = photoDao.recupererPhotoParNomFichier(storageFilename);
+            if (photo == null) {
+                throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+            }
+            return photo;
+        } catch (DataAccessException e) {
+            throw new PhotoTechnicalException("Erreur technique lors de la lecture de la photo.", e);
         }
-        return photo;
     }
 
     /** Contenu du fichier image (ImageNotFoundException → 404 s'il n'existe pas). */
@@ -94,13 +100,14 @@ public class PhotoService {
      * @throws StorageException    fichier refusé (type, taille, doublon…)
      * @throws DataAccessException erreur de la base
      */
-    public String enregistrerPhoto(MultipartFile file) {
+    public String enregistrerPhoto(MultipartFile file)
+            throws PhotoTechnicalException {
         String name = storage.save(file);
         try {
             photoDao.ajouterPhoto(name, file.getOriginalFilename(), name, contentType(name), file.getSize());
         } catch (DataAccessException e) {
             storage.delete(name);
-            throw e;
+            throw new PhotoTechnicalException("Erreur technique lors de l'enregistrement de la photo en base.", e);
         }
         return name;
     }
@@ -111,7 +118,8 @@ public class PhotoService {
      *
      * @throws PhotoBusinessException rien à modifier, valeur invalide ou photo introuvable
      */
-    public void modifierPhoto(String storageFilename, String title, String description, String visibility) {
+    public void modifierPhoto(String storageFilename, String title, String description, String visibility)
+            throws PhotoBusinessException, PhotoTechnicalException {
         String newTitle = blankToNull(title);
         String newDescription = blankToNull(description);
         String visibilityValue = blankToNull(visibility);
@@ -120,17 +128,19 @@ public class PhotoService {
             throw new PhotoBusinessException("Aucune modification demandée.");
         }
         if (newTitle != null && newTitle.length() > MAX_TITLE_LENGTH) {
-            throw new PhotoBusinessException(
-                    "Le titre ne doit pas dépasser " + MAX_TITLE_LENGTH + " caractères.");
+            throw new PhotoBusinessException("Le titre ne doit pas dépasser " + MAX_TITLE_LENGTH + " caractères.");
         }
         if (newDescription != null && newDescription.length() > MAX_TEXT_LENGTH) {
-            throw new PhotoBusinessException(
-                    "La description ne doit pas dépasser " + MAX_TEXT_LENGTH + " caractères.");
+            throw new PhotoBusinessException("La description ne doit pas dépasser " + MAX_TEXT_LENGTH + " caractères.");
         }
         Visibility newVisibility = visibilityValue == null ? null : parseVisibility(visibilityValue);
 
-        if (!photoDao.modifierPhoto(storageFilename, newTitle, newDescription, newVisibility)) {
-            throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+        try {
+            if (!photoDao.modifierPhoto(storageFilename, newTitle, newDescription, newVisibility)) {
+                throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+            }
+        } catch (DataAccessException e) {
+            throw new PhotoTechnicalException("Erreur technique lors de la modification de la photo.", e);
         }
     }
 
@@ -140,16 +150,22 @@ public class PhotoService {
      *
      * @throws PhotoBusinessException la photo n'existe ni en base ni sur le disque
      */
-    public void supprimerPhoto(String storageFilename) {
-        Photo photo = photoDao.recupererPhotoParNomFichier(storageFilename);
-        boolean supprimeeEnBase = photo != null && photoDao.supprimerPhoto(new IdentifiantPhoto(photo.id()));
+    public void supprimerPhoto(String storageFilename)
+            throws PhotoBusinessException, PhotoTechnicalException {
+        try {
+            Photo photo = photoDao.recupererPhotoParNomFichier(storageFilename);
+            boolean supprimeeEnBase = photo != null
+                    && photoDao.supprimerPhoto(new IdentifiantPhoto(photo.id()));
 
-        boolean supprimeeSurDisque = storage.delete(storageFilename);
-        if (photo != null && photo.hasThumbnail()) {
-            storage.delete(photo.thumbnailFilename());
-        }
-        if (!supprimeeEnBase && !supprimeeSurDisque) {
-            throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+            boolean supprimeeSurDisque = storage.delete(storageFilename);
+            if (photo != null && photo.hasThumbnail()) {
+                storage.delete(photo.thumbnailFilename());
+            }
+            if (!supprimeeEnBase && !supprimeeSurDisque) {
+                throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+            }
+        } catch (DataAccessException e) {
+            throw new PhotoTechnicalException("Erreur technique lors de la suppression de la photo.", e);
         }
     }
 
@@ -160,20 +176,25 @@ public class PhotoService {
      *
      * @throws PhotoBusinessException commentaire vide ou trop long, ou photo introuvable
      */
-    public void ajouterCommentaire(String storageFilename, String commentaire) {
+    public void ajouterCommentaire(String storageFilename, String commentaire)
+            throws PhotoBusinessException, PhotoTechnicalException {
         String text = blankToNull(commentaire);
         if (text == null) {
             throw new PhotoBusinessException("Le commentaire est vide.");
         }
         if (text.length() > MAX_TEXT_LENGTH) {
-            throw new PhotoBusinessException(
-                    "Le commentaire ne doit pas dépasser " + MAX_TEXT_LENGTH + " caractères.");
+            throw new PhotoBusinessException("Le commentaire ne doit pas dépasser " + MAX_TEXT_LENGTH + " caractères.");
         }
-        Photo photo = photoDao.recupererPhotoParNomFichier(storageFilename);
-        if (photo == null) {
-            throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+
+        try {
+            Photo photo = photoDao.recupererPhotoParNomFichier(storageFilename);
+            if (photo == null) {
+                throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+            }
+            photoDao.ajouterCommentaire(text, new IdentifiantPhoto(photo.id()));
+        } catch (DataAccessException e) {
+            throw new PhotoTechnicalException("Erreur technique lors de l'ajout du commentaire.", e);
         }
-        photoDao.ajouterCommentaire(text, new IdentifiantPhoto(photo.id()));
     }
 
     public void supprimerCommentaire(IdentifiantCommentaire identifiant) {

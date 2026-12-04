@@ -4,6 +4,7 @@ import java.time.Duration;
 
 import local.epul4a.fotosharing.dto.PhotoDto;
 import local.epul4a.fotosharing.exception.PhotoBusinessException;
+import local.epul4a.fotosharing.exception.PhotoTechnicalException;
 import local.epul4a.fotosharing.mapper.PhotoMapper;
 import local.epul4a.fotosharing.model.ImageInfo;
 import local.epul4a.fotosharing.model.PageResult;
@@ -65,7 +66,8 @@ public class ImageController {
     /** Reçoit l'image envoyée par le formulaire (Post/Redirect/Get). */
     @PostMapping("/upload")
     public String uploadImage(@RequestParam("file") MultipartFile file,
-                              RedirectAttributes redirectAttributes) {
+                              RedirectAttributes redirectAttributes)
+            throws PhotoTechnicalException {
         try {
             String name = photoService.enregistrerPhoto(file);
             redirectAttributes.addFlashAttribute("message", "Image enregistrée : " + name);
@@ -108,11 +110,14 @@ public class ImageController {
      */
     @GetMapping("/{filename:.+}/metadata")
     @ResponseBody
-    public ResponseEntity<PhotoDto> getImageMetadata(@PathVariable String filename) {
+    public ResponseEntity<PhotoDto> getImageMetadata(@PathVariable String filename)
+            throws PhotoBusinessException, PhotoTechnicalException {
         try {
             return ResponseEntity.ok(photoMapper.domainToDto(photoService.recupererPhoto(filename)));
         } catch (PhotoBusinessException e) {
             return ResponseEntity.notFound().build();
+        } catch (PhotoTechnicalException e) {
+            return ResponseEntity.internalServerError().build();
         }
     }
 
@@ -125,7 +130,8 @@ public class ImageController {
                               @RequestParam(required = false) String title,
                               @RequestParam(required = false) String description,
                               @RequestParam(required = false) String visibility,
-                              RedirectAttributes redirectAttributes) {
+                              RedirectAttributes redirectAttributes)
+            throws PhotoBusinessException, PhotoTechnicalException {
         try {
             photoService.modifierPhoto(filename, title, description, visibility);
             redirectAttributes.addFlashAttribute("message", "Image modifiée : " + filename);
@@ -133,6 +139,8 @@ public class ImageController {
             redirectAttributes.addFlashAttribute("error", e.getMessage());
         } catch (DataAccessException e) {
             redirectAttributes.addFlashAttribute("error", "La modification n'a pas pu être enregistrée en base.");
+        } catch (PhotoTechnicalException e) {
+            redirectAttributes.addFlashAttribute("error", "Erreur technique : la modification n'a pas pu être effectuée.");
         }
         return "redirect:/images";
     }
@@ -140,7 +148,8 @@ public class ImageController {
     /** Suppression : POST /images/{filename}/delete (jamais GET, qui doit rester sans effet de bord). */
     @PostMapping("/{filename:.+}/delete")
     public String deleteImage(@PathVariable String filename,
-                              RedirectAttributes redirectAttributes) {
+                              RedirectAttributes redirectAttributes)
+            throws PhotoBusinessException, PhotoTechnicalException {
         try {
             photoService.supprimerPhoto(filename);
             redirectAttributes.addFlashAttribute("message", "Image supprimée : " + filename);
@@ -148,6 +157,9 @@ public class ImageController {
             redirectAttributes.addFlashAttribute("error", e.getMessage());
         } catch (DataAccessException e) {
             redirectAttributes.addFlashAttribute("error", "La suppression a échoué en base : l'image n'a pas été supprimée.");
+        } catch (PhotoTechnicalException e) {
+            redirectAttributes.addFlashAttribute("error", "Erreur technique : la suppression n'a pas pu être effectuée.");
+
         }
         return "redirect:/images";
     }
