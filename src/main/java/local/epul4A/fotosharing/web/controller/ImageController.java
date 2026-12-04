@@ -2,11 +2,16 @@ package local.epul4a.fotosharing.controller;
 
 import java.time.Duration;
 
+import local.epul4a.fotosharing.dto.PhotoDto;
+import local.epul4a.fotosharing.mapper.PhotoMapper;
+import local.epul4a.fotosharing.model.IdentifiantPhoto;
 import local.epul4a.fotosharing.model.ImageInfo;
+import local.epul4a.fotosharing.model.Photo;
 import local.epul4a.fotosharing.service.FilesStorageService;
 import local.epul4a.fotosharing.service.PhotoService;
 import local.epul4a.fotosharing.service.StorageException;
 import org.springframework.core.io.Resource;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
@@ -15,18 +20,54 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
-import org.springframework.dao.DataAccessException;
 
 @Controller
 public class ImageController {
     private final FilesStorageService storage;
-    private final PhotoService photos;
+    private final PhotoService photoService;
+    private final PhotoMapper photoMapper;
 
-    public ImageController(FilesStorageService storage, PhotoService photos) {
+    public ImageController(FilesStorageService storage, PhotoService photoService,
+                            PhotoMapper photoMapper) {
         this.storage = storage;
-        this.photos = photos;
+        this.photoService = photoService;
+        this.photoMapper = photoMapper;
+    }
+
+    @GetMapping("/photo/recuperer")
+    @ResponseBody
+    public PhotoDto recupererPhotoAvecMiniatureEtDescription(@RequestParam("id") Long id) {
+        IdentifiantPhoto identifiantPhoto = new IdentifiantPhoto(id);
+        Photo photo = photoService.recupererPhoto(identifiantPhoto);
+        return photoMapper.domainToDto(photo);
+    }
+
+    @PostMapping("/photo/ajouterCommentaire")
+    @ResponseBody
+    public void ajouterCommentaire(@RequestParam("commentaire") String commentaire,
+                                   @RequestParam("id") Long id) {
+        photoService.ajouterCommentaire(commentaire, new IdentifiantPhoto(id));
+    }
+
+    @PostMapping("/photo/supprimer")
+    @ResponseBody
+    public void supprimerPhoto(@RequestParam("id") Long id) {
+        IdentifiantPhoto identifiantPhoto = new IdentifiantPhoto(id);
+        try {
+            Photo photo = photoService.recupererPhoto(identifiantPhoto);
+            photoService.supprimerPhoto(identifiantPhoto);
+            if (photo != null) {
+                storage.delete(photo.storageFilename());
+                if (photo.thumbnailFilename() != null) {
+                    storage.delete(photo.thumbnailFilename());
+                }
+            }
+        } catch (DataAccessException ignored) {
+            photoService.supprimerPhoto(identifiantPhoto);
+        }
     }
 
     /** Galerie : récupère la liste des images et l'envoie à images.html. */
@@ -34,7 +75,7 @@ public class ImageController {
     public String listImages(Model model) {
         java.util.List<ImageInfo> images = storage.list();
         try {
-            photos.synchronizeExistingImages(images);
+            photoService.synchronizeExistingImages(images);
         } catch (DataAccessException ignored) {
             // The gallery remains available even if MariaDB is temporarily unavailable.
         }
@@ -55,7 +96,7 @@ public class ImageController {
         try {
             String name = storage.save(file);
             try {
-                photos.registerUploadedPhoto(file, name);
+                photoService.registerUploadedPhoto(file, name);
             } catch (DataAccessException e) {
                 storage.delete(name);
                 throw e;
@@ -71,8 +112,7 @@ public class ImageController {
         }
     }
 
-    /** Renvoie l'image elle-même, avec le bon Content-Type, pour qu'elle s'a
-     ffiche dans <img>. */
+    /** Renvoie l'image elle-même, avec le bon Content-Type. */
     @GetMapping("/images/{filename:.+}")
     public ResponseEntity<Resource> getImage(@PathVariable String filename) {
         Resource file = storage.load(filename);
@@ -83,15 +123,14 @@ public class ImageController {
                 .body(file);
     }
 
-    /** Suppression : requête POST (jamais GET, qui doit rester sans effet de
-     bord). */
+    /** Suppression depuis la galerie : requête POST. */
     @PostMapping("/images/delete")
     public String deleteImage(@RequestParam("filename") String filename,
                               RedirectAttributes redirectAttributes) {
         boolean deletedFromDisk = storage.delete(filename);
         boolean deletedFromDatabase = false;
         try {
-            deletedFromDatabase = photos.deletePhotoMetadata(filename);
+            deletedFromDatabase = photoService.deletePhotoMetadata(filename);
         } catch (DataAccessException ignored) {
             // Keep the disk deletion result if MariaDB is unavailable.
         }

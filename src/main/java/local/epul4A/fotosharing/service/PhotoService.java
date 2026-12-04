@@ -3,7 +3,12 @@ package local.epul4a.fotosharing.service;
 import java.util.List;
 import java.util.Locale;
 
+import local.epul4a.fotosharing.model.IdentifiantCommentaire;
+import local.epul4a.fotosharing.model.IdentifiantPhoto;
 import local.epul4a.fotosharing.model.ImageInfo;
+import local.epul4a.fotosharing.model.Photo;
+import local.epul4a.fotosharing.repository.PhotoDao;
+import local.epul4a.fotosharing.repository.PhotoDaoImpl;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -11,9 +16,27 @@ import org.springframework.web.multipart.MultipartFile;
 @Service
 public class PhotoService {
     private final JdbcTemplate jdbc;
+    public final PhotoDao photoDao;
 
     public PhotoService(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+        this.photoDao = new PhotoDaoImpl(jdbc);
+    }
+
+    public Photo recupererPhoto(IdentifiantPhoto identifiant) {
+        return photoDao.recupererPhoto(identifiant);
+    }
+
+    public void ajouterCommentaire(String commentaire, IdentifiantPhoto identifiant) {
+        photoDao.ajouterCommentaire(commentaire, identifiant);
+    }
+
+    public void supprimerCommentaire(IdentifiantCommentaire identifiant) {
+        photoDao.supprimerCommentaire(identifiant);
+    }
+
+    public boolean supprimerPhoto(IdentifiantPhoto identifiant) {
+        return photoDao.supprimerPhoto(identifiant);
     }
 
     public void synchronizeExistingImages(List<ImageInfo> images) {
@@ -77,4 +100,3 @@ public class PhotoService {
         return extension.equals("png") ? "image/png" : "image/jpeg";
     }
 }
-
