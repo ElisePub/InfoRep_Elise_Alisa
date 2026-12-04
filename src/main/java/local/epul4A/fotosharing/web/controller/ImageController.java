@@ -1,18 +1,12 @@
 package local.epul4a.fotosharing.controller;
 
 import java.time.Duration;
-import java.util.Arrays;
-import java.util.List;
-import java.util.Locale;
 
-import local.epul4a.fotosharing.domain.Visibility;
 import local.epul4a.fotosharing.dto.PhotoDto;
+import local.epul4a.fotosharing.exception.PhotoBusinessException;
 import local.epul4a.fotosharing.mapper.PhotoMapper;
-import local.epul4a.fotosharing.model.IdentifiantPhoto;
 import local.epul4a.fotosharing.model.ImageInfo;
 import local.epul4a.fotosharing.model.PageResult;
-import local.epul4a.fotosharing.model.Photo;
-import local.epul4a.fotosharing.service.FilesStorageService;
 import local.epul4a.fotosharing.service.PhotoService;
 import local.epul4a.fotosharing.service.StorageException;
 import org.springframework.core.io.Resource;
@@ -30,57 +24,22 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
+/**
+ * Galerie et images. Le contrôleur ne fait que de l'HTTP (paramètres, messages, redirections) :
+ * toute la logique est dans PhotoService.
+ */
 @Controller
 @RequestMapping("/images")
 public class ImageController {
     /** Nombre d'images par page si le client n'en demande pas. */
     private static final int DEFAULT_PAGE_SIZE = 12;
-    /** Borne haute de size, pour qu'un client ne demande pas toute la galerie d'un coup. */
-    private static final int MAX_PAGE_SIZE = 50;
-    /** Longueur maximale du titre (colonne photo.title VARCHAR(100)). */
-    private static final int MAX_TITLE_LENGTH = 100;
-    /**
-     * Longueur maximale de la description. La colonne TEXT accepte 65 535 octets,
-     * soit environ 16 000 caractères en utf8mb4 (4 octets max par caractère) :
-     * 2 000 reste largement en dessous et suffit pour une description.
-     */
-    private static final int MAX_DESCRIPTION_LENGTH = 2000;
 
-    private final FilesStorageService storage;
     private final PhotoService photoService;
     private final PhotoMapper photoMapper;
 
-    public ImageController(FilesStorageService storage, PhotoService photoService,
-                            PhotoMapper photoMapper) {
-        this.storage = storage;
+    public ImageController(PhotoService photoService, PhotoMapper photoMapper) {
         this.photoService = photoService;
         this.photoMapper = photoMapper;
-    }
-
-    @GetMapping("/photo/recuperer")
-    @ResponseBody
-    public PhotoDto recupererPhotoAvecMiniatureEtDescription(@RequestParam("id") Long id) {
-        IdentifiantPhoto identifiantPhoto = new IdentifiantPhoto(id);
-        Photo photo = photoService.recupererPhoto(identifiantPhoto);
-        return photoMapper.domainToDto(photo);
-    }
-
-    @PostMapping("/photo/supprimer")
-    @ResponseBody
-    public void supprimerPhoto(@RequestParam("id") Long id) {
-        IdentifiantPhoto identifiantPhoto = new IdentifiantPhoto(id);
-        try {
-            Photo photo = photoService.recupererPhoto(identifiantPhoto);
-            photoService.supprimerPhoto(identifiantPhoto);
-            if (photo != null) {
-                storage.delete(photo.storageFilename());
-                if (photo.thumbnailFilename() != null) {
-                    storage.delete(photo.thumbnailFilename());
-                }
-            }
-        } catch (DataAccessException ignored) {
-            photoService.supprimerPhoto(identifiantPhoto);
-        }
     }
 
     /**
@@ -91,14 +50,7 @@ public class ImageController {
     public String listImages(@RequestParam(defaultValue = "0") int page,
                              @RequestParam(defaultValue = "" + DEFAULT_PAGE_SIZE) int size,
                              Model model) {
-        List<ImageInfo> images = storage.list();
-        try {
-            photoService.synchronizeExistingImages(images);
-        } catch (DataAccessException ignored) {
-            // La galerie reste disponible même si MariaDB est momentanément indisponible.
-        }
-        int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
-        PageResult<ImageInfo> result = PageResult.of(images, page, safeSize);
+        PageResult<ImageInfo> result = photoService.listerImages(page, size);
         model.addAttribute("images", result.content());
         model.addAttribute("page", result);
         return "images";
@@ -115,29 +67,58 @@ public class ImageController {
     public String uploadImage(@RequestParam("file") MultipartFile file,
                               RedirectAttributes redirectAttributes) {
         try {
-            String name = storage.save(file);
-            try {
-                photoService.registerUploadedPhoto(file, name);
-            } catch (DataAccessException e) {
-                storage.delete(name);
-                throw e;
-            }
+            String name = photoService.enregistrerPhoto(file);
             redirectAttributes.addFlashAttribute("message", "Image enregistrée : " + name);
             return "redirect:/images";
         } catch (StorageException e) {
             redirectAttributes.addFlashAttribute("error", e.getMessage());
-            return "redirect:/images/new";
         } catch (DataAccessException e) {
-            redirectAttributes.addFlashAttribute("error", "Le fichier a été envoyé, mais l'enregistrement en base a échoué.");
-            return "redirect:/images/new";
+            redirectAttributes.addFlashAttribute("error", "L'enregistrement en base a échoué : l'image n'a pas été ajoutée.");
+        }
+        return "redirect:/images/new";
+    }
+
+    /*
+     * Deux endpoints GET pour une même photo, qui ne renvoient pas la même chose :
+     *
+     *   GET /images/{filename}          → le FICHIER image (octets JPEG/PNG), lu sur le disque.
+     *                                     Utilisé par <img src="..."> dans les templates.
+     *
+     *   GET /images/{filename}/metadata → les MÉTADONNÉES (titre, description, visibilité,
+     *                                     propriétaire, date…), lues en base et renvoyées en JSON.
+     *                                     Utilisé par un client d'API ou une future page de détail.
+     *
+     * Une page de détail appellerait les deux : les métadonnées pour le texte, le fichier pour l'image.
+     */
+
+    /** Renvoie le fichier image lui-même, avec le bon Content-Type, pour qu'il s'affiche dans <img>. */
+    @GetMapping("/{filename:.+}")
+    public ResponseEntity<Resource> getImage(@PathVariable String filename) {
+        return ResponseEntity.ok()
+                .contentType(photoService.typeDeContenu(filename))
+                .cacheControl(CacheControl.maxAge(Duration.ofMinutes(10)))
+                .header("X-Content-Type-Options", "nosniff")
+                .body(photoService.chargerFichier(filename));
+    }
+
+    /**
+     * Renvoie les métadonnées de la photo en JSON (PhotoDto) ; 404 si elle n'est pas en base.
+     * Le mapper transforme l'objet métier Photo en PhotoDto, qui n'expose pas les noms
+     * de fichiers internes (storage_filename, thumbnail_filename).
+     */
+    @GetMapping("/{filename:.+}/metadata")
+    @ResponseBody
+    public ResponseEntity<PhotoDto> getImageMetadata(@PathVariable String filename) {
+        try {
+            return ResponseEntity.ok(photoMapper.domainToDto(photoService.recupererPhoto(filename)));
+        } catch (PhotoBusinessException e) {
+            return ResponseEntity.notFound().build();
         }
     }
 
     /**
-     * Modifie le titre, la description et/ou la visibilité d'une image.
+     * Modifie le titre, la description et/ou la visibilité : POST /images/{filename}/update.
      * Chaque champ est facultatif : un champ absent ou vide n'est pas modifié.
-     * Les valeurs invalides (titre ou description trop longs, visibilité inconnue)
-     * renvoient vers la galerie avec un message d'erreur, sans rien modifier.
      */
     @PostMapping("/{filename:.+}/update")
     public String updateImage(@PathVariable String filename,
@@ -145,86 +126,29 @@ public class ImageController {
                               @RequestParam(required = false) String description,
                               @RequestParam(required = false) String visibility,
                               RedirectAttributes redirectAttributes) {
-        String newTitle = blankToNull(title);
-        String newDescription = blankToNull(description);
-        String visibilityValue = blankToNull(visibility);
-
-        if (newTitle == null && newDescription == null && visibilityValue == null) {
-            redirectAttributes.addFlashAttribute("error", "Aucune modification demandée.");
-            return "redirect:/images";
-        }
-        if (newTitle != null && newTitle.length() > MAX_TITLE_LENGTH) {
-            redirectAttributes.addFlashAttribute("error",
-                    "Le titre ne doit pas dépasser " + MAX_TITLE_LENGTH + " caractères.");
-            return "redirect:/images";
-        }
-        if (newDescription != null && newDescription.length() > MAX_DESCRIPTION_LENGTH) {
-            redirectAttributes.addFlashAttribute("error",
-                    "La description ne doit pas dépasser " + MAX_DESCRIPTION_LENGTH + " caractères.");
-            return "redirect:/images";
-        }
-        Visibility newVisibility = null;
-        if (visibilityValue != null) {
-            newVisibility = parseVisibility(visibilityValue);
-            if (newVisibility == null) {
-                redirectAttributes.addFlashAttribute("error", "Visibilité invalide : " + visibilityValue
-                        + " (valeurs acceptées : " + Arrays.toString(Visibility.values()) + ").");
-                return "redirect:/images";
-            }
-        }
-
         try {
-            if (photoService.updatePhotoMetadata(filename, newTitle, newDescription, newVisibility)) {
-                redirectAttributes.addFlashAttribute("message", "Image modifiée : " + filename);
-            } else {
-                redirectAttributes.addFlashAttribute("error", "Image introuvable : " + filename);
-            }
+            photoService.modifierPhoto(filename, title, description, visibility);
+            redirectAttributes.addFlashAttribute("message", "Image modifiée : " + filename);
+        } catch (PhotoBusinessException e) {
+            redirectAttributes.addFlashAttribute("error", e.getMessage());
         } catch (DataAccessException e) {
             redirectAttributes.addFlashAttribute("error", "La modification n'a pas pu être enregistrée en base.");
         }
         return "redirect:/images";
     }
 
-    /** Renvoie l'image elle-même, avec le bon Content-Type, pour qu'elle s'affiche dans <img>. */
-    @GetMapping("/{filename:.+}")
-    public ResponseEntity<Resource> getImage(@PathVariable String filename) {
-        Resource file = storage.load(filename);
-        return ResponseEntity.ok()
-                .contentType(storage.contentType(filename))
-                .cacheControl(CacheControl.maxAge(Duration.ofMinutes(10)))
-                .header("X-Content-Type-Options", "nosniff")
-                .body(file);
-    }
-
-    /** Suppression depuis la galerie : requête POST (jamais GET, qui doit rester sans effet de bord). */
-    @PostMapping("/delete")
-    public String deleteImage(@RequestParam("filename") String filename,
+    /** Suppression : POST /images/{filename}/delete (jamais GET, qui doit rester sans effet de bord). */
+    @PostMapping("/{filename:.+}/delete")
+    public String deleteImage(@PathVariable String filename,
                               RedirectAttributes redirectAttributes) {
-        boolean deletedFromDisk = storage.delete(filename);
-        boolean deletedFromDatabase = false;
         try {
-            deletedFromDatabase = photoService.deletePhotoMetadata(filename);
-        } catch (DataAccessException ignored) {
-            // On garde le résultat de la suppression sur disque si MariaDB est indisponible.
-        }
-        if (deletedFromDisk || deletedFromDatabase) {
+            photoService.supprimerPhoto(filename);
             redirectAttributes.addFlashAttribute("message", "Image supprimée : " + filename);
-        } else {
-            redirectAttributes.addFlashAttribute("error", "Image introuvable : " + filename);
+        } catch (PhotoBusinessException e) {
+            redirectAttributes.addFlashAttribute("error", e.getMessage());
+        } catch (DataAccessException e) {
+            redirectAttributes.addFlashAttribute("error", "La suppression a échoué en base : l'image n'a pas été supprimée.");
         }
         return "redirect:/images";
-    }
-
-    /** Convertit "public", "PUBLIC"… en Visibility ; renvoie null si la valeur n'existe pas dans l'enum. */
-    private static Visibility parseVisibility(String value) {
-        try {
-            return Visibility.valueOf(value.toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value.strip();
     }
 }

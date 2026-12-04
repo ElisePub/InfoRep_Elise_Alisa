@@ -60,9 +60,8 @@
                     </details>
                     */-->
 
-                    <form th:action="@{/images/delete}" method="post"
+                    <form th:action="@{/images/{name}/delete(name=${image.name})}" method="post"
                           onsubmit="return confirm('Supprimer cette image ?');" lang="fr">
-                        <input type="hidden" name="filename" th:value="${image.name}">
                         <button type="submit" class="btn btn-outline-danger btn-sm">Supprimer</button>
                     </form>
                 </div>

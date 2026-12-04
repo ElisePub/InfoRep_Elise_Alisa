@@ -1,135 +1,199 @@
 package local.epul4a.fotosharing.service;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
 import local.epul4a.fotosharing.domain.Visibility;
+import local.epul4a.fotosharing.exception.PhotoBusinessException;
 import local.epul4a.fotosharing.model.IdentifiantCommentaire;
 import local.epul4a.fotosharing.model.IdentifiantPhoto;
 import local.epul4a.fotosharing.model.ImageInfo;
+import local.epul4a.fotosharing.model.PageResult;
 import local.epul4a.fotosharing.model.Photo;
 import local.epul4a.fotosharing.repository.PhotoDao;
-import local.epul4a.fotosharing.repository.PhotoDaoImpl;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.core.io.Resource;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+/**
+ * Règles métier des photos et de leurs commentaires : validation, puis coordination
+ * de la base (PhotoDao) et des fichiers sur disque (FilesStorageService).
+ * Les contrôleurs n'ont qu'un appel à faire et affichent le message des PhotoBusinessException.
+ */
 @Service
 public class PhotoService {
-    private final JdbcTemplate jdbc;
-    public final PhotoDao photoDao;
+    /** Borne haute de la taille de page, pour qu'un client ne demande pas toute la galerie d'un coup. */
+    private static final int MAX_PAGE_SIZE = 50;
+    /** Longueur maximale du titre (colonne photo.title VARCHAR(100)). */
+    private static final int MAX_TITLE_LENGTH = 100;
+    /**
+     * Longueur maximale de la description et d'un commentaire. La colonne TEXT accepte 65 535 octets,
+     * soit environ 16 000 caractères en utf8mb4 (4 octets max par caractère) : 2 000 reste en dessous.
+     */
+    private static final int MAX_TEXT_LENGTH = 2000;
 
-    public PhotoService(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
-        this.photoDao = new PhotoDaoImpl(jdbc);
+    private final PhotoDao photoDao;
+    private final FilesStorageService storage;
+
+    public PhotoService(PhotoDao photoDao, FilesStorageService storage) {
+        this.photoDao = photoDao;
+        this.storage = storage;
     }
 
-    public Photo recupererPhoto(IdentifiantPhoto identifiant) {
-        return photoDao.recupererPhoto(identifiant);
+    // ---------------------------------------------------------------- Photos
+
+    /**
+     * Une page de la galerie (page commence à 0 ; size est ramenée entre 1 et 50).
+     * Les images présentes sur le disque mais absentes de la base y sont ajoutées au passage ;
+     * si MariaDB est indisponible, la galerie est quand même renvoyée.
+     */
+    public PageResult<ImageInfo> listerImages(int page, int size) {
+        List<ImageInfo> images = storage.list();
+        try {
+            for (ImageInfo image : images) {
+                String name = image.name();
+                photoDao.ajouterPhoto(name, name, name, contentType(name), image.sizeBytes());
+            }
+        } catch (DataAccessException ignored) {
+            // La galerie reste disponible même si MariaDB est momentanément indisponible.
+        }
+        int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
+        return PageResult.of(images, page, safeSize);
     }
 
-    /** Identifiant de la photo stockée sous ce nom de fichier, ou null si elle n'est pas en base. */
-    public IdentifiantPhoto trouverIdentifiant(String storageFilename) {
-        List<Long> ids = jdbc.queryForList(
-                "SELECT id FROM photo WHERE storage_filename = ?", Long.class, storageFilename);
-        return ids.isEmpty() ? null : new IdentifiantPhoto(ids.get(0));
+    /**
+     * Métadonnées de la photo, lues en base (titre, description, visibilité…).
+     *
+     * @throws PhotoBusinessException la photo n'est pas en base
+     */
+    public Photo recupererPhoto(String storageFilename) {
+        Photo photo = photoDao.recupererPhotoParNomFichier(storageFilename);
+        if (photo == null) {
+            throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+        }
+        return photo;
     }
 
-    public void ajouterCommentaire(String commentaire, IdentifiantPhoto identifiant) {
-        photoDao.ajouterCommentaire(commentaire, identifiant);
+    /** Contenu du fichier image (ImageNotFoundException → 404 s'il n'existe pas). */
+    public Resource chargerFichier(String storageFilename) {
+        return storage.load(storageFilename);
+    }
+
+    /** Type MIME du fichier, déduit de son extension. */
+    public MediaType typeDeContenu(String storageFilename) {
+        return storage.contentType(storageFilename);
+    }
+
+    /**
+     * Enregistre le fichier sur le disque puis la photo en base, et renvoie le nom de stockage.
+     * Si l'enregistrement en base échoue, le fichier est supprimé pour ne pas laisser d'orphelin.
+     *
+     * @throws StorageException    fichier refusé (type, taille, doublon…)
+     * @throws DataAccessException erreur de la base
+     */
+    public String enregistrerPhoto(MultipartFile file) {
+        String name = storage.save(file);
+        try {
+            photoDao.ajouterPhoto(name, file.getOriginalFilename(), name, contentType(name), file.getSize());
+        } catch (DataAccessException e) {
+            storage.delete(name);
+            throw e;
+        }
+        return name;
+    }
+
+    /**
+     * Modifie le titre, la description et/ou la visibilité ; un champ null ou vide n'est pas modifié.
+     * Toutes les valeurs sont vérifiées avant l'écriture : en cas d'erreur, rien n'est modifié.
+     *
+     * @throws PhotoBusinessException rien à modifier, valeur invalide ou photo introuvable
+     */
+    public void modifierPhoto(String storageFilename, String title, String description, String visibility) {
+        String newTitle = blankToNull(title);
+        String newDescription = blankToNull(description);
+        String visibilityValue = blankToNull(visibility);
+
+        if (newTitle == null && newDescription == null && visibilityValue == null) {
+            throw new PhotoBusinessException("Aucune modification demandée.");
+        }
+        if (newTitle != null && newTitle.length() > MAX_TITLE_LENGTH) {
+            throw new PhotoBusinessException(
+                    "Le titre ne doit pas dépasser " + MAX_TITLE_LENGTH + " caractères.");
+        }
+        if (newDescription != null && newDescription.length() > MAX_TEXT_LENGTH) {
+            throw new PhotoBusinessException(
+                    "La description ne doit pas dépasser " + MAX_TEXT_LENGTH + " caractères.");
+        }
+        Visibility newVisibility = visibilityValue == null ? null : parseVisibility(visibilityValue);
+
+        if (!photoDao.modifierPhoto(storageFilename, newTitle, newDescription, newVisibility)) {
+            throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+        }
+    }
+
+    /**
+     * Supprime la photo en base, puis son fichier et sa miniature sur le disque.
+     * La base passe en premier : si elle échoue (DataAccessException), rien n'est supprimé.
+     *
+     * @throws PhotoBusinessException la photo n'existe ni en base ni sur le disque
+     */
+    public void supprimerPhoto(String storageFilename) {
+        Photo photo = photoDao.recupererPhotoParNomFichier(storageFilename);
+        boolean supprimeeEnBase = photo != null && photoDao.supprimerPhoto(new IdentifiantPhoto(photo.id()));
+
+        boolean supprimeeSurDisque = storage.delete(storageFilename);
+        if (photo != null && photo.hasThumbnail()) {
+            storage.delete(photo.thumbnailFilename());
+        }
+        if (!supprimeeEnBase && !supprimeeSurDisque) {
+            throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+        }
+    }
+
+    // ----------------------------------------------------------- Commentaires
+
+    /**
+     * Ajoute un commentaire (auteur : utilisateur demo tant qu'il n'y a pas de connexion).
+     *
+     * @throws PhotoBusinessException commentaire vide ou trop long, ou photo introuvable
+     */
+    public void ajouterCommentaire(String storageFilename, String commentaire) {
+        String text = blankToNull(commentaire);
+        if (text == null) {
+            throw new PhotoBusinessException("Le commentaire est vide.");
+        }
+        if (text.length() > MAX_TEXT_LENGTH) {
+            throw new PhotoBusinessException(
+                    "Le commentaire ne doit pas dépasser " + MAX_TEXT_LENGTH + " caractères.");
+        }
+        Photo photo = photoDao.recupererPhotoParNomFichier(storageFilename);
+        if (photo == null) {
+            throw new PhotoBusinessException("Image introuvable : " + storageFilename);
+        }
+        photoDao.ajouterCommentaire(text, new IdentifiantPhoto(photo.id()));
     }
 
     public void supprimerCommentaire(IdentifiantCommentaire identifiant) {
         photoDao.supprimerCommentaire(identifiant);
     }
 
-    public boolean supprimerPhoto(IdentifiantPhoto identifiant) {
-        return photoDao.supprimerPhoto(identifiant);
-    }
+    // ------------------------------------------------------------ Utilitaires
 
-    public void synchronizeExistingImages(List<ImageInfo> images) {
-        ensureDemoOwner();
-        for (ImageInfo image : images) {
-            String filename = image.name();
-            Integer count = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM photo WHERE storage_filename = ?",
-                    Integer.class,
-                    filename);
-
-            if (count == null || count == 0) {
-                jdbc.update("""
-                        INSERT INTO photo
-                        (title, original_filename, storage_filename, content_type,
-                         size_bytes, visibility, owner_id)
-                        VALUES (?, ?, ?, ?, ?, 'PUBLIC',
-                                (SELECT id FROM utilisateur WHERE username = 'demo'))
-                        """,
-                        filename,
-                        filename,
-                        filename,
-                        contentType(filename),
-                        image.sizeBytes());
-            }
+    /** Convertit "public", "PUBLIC"… en Visibility. */
+    private static Visibility parseVisibility(String value) {
+        try {
+            return Visibility.valueOf(value.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new PhotoBusinessException("Visibilité invalide : " + value
+                    + " (valeurs acceptées : " + Arrays.toString(Visibility.values()) + ").");
         }
     }
 
-    public void registerUploadedPhoto(MultipartFile file, String storageFilename) {
-        ensureDemoOwner();
-        jdbc.update("""
-                INSERT IGNORE INTO photo
-                (title, original_filename, storage_filename, content_type,
-                 size_bytes, visibility, owner_id)
-                VALUES (?, ?, ?, ?, ?, 'PUBLIC',
-                        (SELECT id FROM utilisateur WHERE username = 'demo'))
-                """,
-                storageFilename,
-                file.getOriginalFilename(),
-                storageFilename,
-                contentType(storageFilename),
-                file.getSize());
-    }
-
-    /**
-     * Met à jour uniquement les champs non null ; renvoie false si la photo n'existe pas.
-     * Les noms de colonnes sont fixes : seules les valeurs passent en paramètres (?).
-     */
-    public boolean updatePhotoMetadata(String storageFilename, String title,
-                                       String description, Visibility visibility) {
-        List<String> assignments = new ArrayList<>();
-        List<Object> values = new ArrayList<>();
-        if (title != null) {
-            assignments.add("title = ?");
-            values.add(title);
-        }
-        if (description != null) {
-            assignments.add("description = ?");
-            values.add(description);
-        }
-        if (visibility != null) {
-            assignments.add("visibility = ?");
-            values.add(visibility.name());
-        }
-        if (assignments.isEmpty()) {
-            return false;
-        }
-        values.add(storageFilename);
-        String sql = "UPDATE photo SET " + String.join(", ", assignments)
-                + " WHERE storage_filename = ?";
-        return jdbc.update(sql, values.toArray()) > 0;
-    }
-
-    public boolean deletePhotoMetadata(String storageFilename) {
-        ensureDemoOwner();
-        return jdbc.update("DELETE FROM photo WHERE storage_filename = ?", storageFilename) > 0;
-    }
-
-    private void ensureDemoOwner() {
-        jdbc.update("""
-                INSERT IGNORE INTO utilisateur
-                (username, email, password_hash, role, enabled)
-                VALUES ('demo', 'demo@fotosharing.local', 'not-used', 'USER', TRUE)
-                """);
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.strip();
     }
 
     private static String contentType(String filename) {
